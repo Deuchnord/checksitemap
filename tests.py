@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 
+from unittest.mock import patch
+from xml.etree import ElementTree
+
+import pytest
 from aurornis import run
+
+from checksitemap import fetcher, sitemap
+from checksitemap.exception import InvalidSitemapError
 
 
 def run_cmd(xml: str):
@@ -76,3 +83,46 @@ def test_check_sitemap_on_non_existing_site():
         result.stderr
         == "Error: resource not found at https://thissitedoesnotexist.dns.\n"
     )
+
+
+def test_local_sitemap_byte_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(fetcher, "MAX_SITEMAP_BYTES", 4)
+    path = tmp_path / "sitemap.xml"
+    path.write_bytes("éé".encode())
+    assert fetcher.get_sitemap(str(path)) == "éé"
+
+    path.write_bytes("éé!".encode())
+    with pytest.raises(InvalidSitemapError, match="4 bytes"):
+        fetcher.get_sitemap(str(path))
+
+
+def test_remote_sitemap_byte_limit(monkeypatch):
+    monkeypatch.setattr(fetcher, "MAX_SITEMAP_BYTES", 4)
+
+    def chunks():
+        yield b"1234"
+        yield b"5"
+        pytest.fail("continued reading an oversized sitemap")
+
+    with patch("checksitemap.fetcher.requests.get") as get:
+        response = get.return_value
+        response.headers = {"content-type": "text/xml"}
+        response.iter_content.return_value = chunks()
+        with pytest.raises(InvalidSitemapError, match="4 bytes"):
+            fetcher.get_sitemap("https://example.org/sitemap.xml")
+        assert get.call_args.kwargs["stream"]
+        response.__exit__.assert_called_once()
+
+
+def test_sitemap_url_limit(monkeypatch):
+    monkeypatch.setattr(sitemap, "MAX_SITEMAP_URLS", 2)
+    xml = ElementTree.fromstring(
+        f'<urlset xmlns="{sitemap.XML_NAMESPACE}"><url/><url/></urlset>'
+    )
+    with patch("checksitemap.sitemap.is_url_correct", return_value=True) as check:
+        assert sitemap.check_sitemap(xml) == (True, 2, 2)
+        check.reset_mock()
+        ElementTree.SubElement(xml, sitemap.XML_ETREE_NAMESPACE + "url")
+        with pytest.raises(InvalidSitemapError, match="2 URLs"):
+            sitemap.check_sitemap(xml)
+        check.assert_not_called()

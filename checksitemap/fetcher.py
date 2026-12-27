@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 
-from typing import Union
+from typing import Iterable, Union
 from urllib.parse import urlparse
 from bs4 import BeautifulSoup
 
@@ -9,10 +9,23 @@ import re
 import requests
 
 from .utils import stderr, NOTICE
-from .exception import SitemapNotFoundError, UrlError
+from .exception import InvalidSitemapError, SitemapNotFoundError, UrlError
 
 HTTPS_SCHEME = "https"
 HTTP_SCHEME = "http"
+MAX_SITEMAP_BYTES = 52_428_800
+CHUNK_SIZE = 64 * 1024
+
+
+def _read_sitemap(chunks: Iterable[bytes]) -> str:
+    data = bytearray()
+    for chunk in chunks:
+        if len(data) + len(chunk) > MAX_SITEMAP_BYTES:
+            raise InvalidSitemapError(
+                f"Sitemap exceeds the limit of {MAX_SITEMAP_BYTES} bytes."
+            )
+        data.extend(chunk)
+    return data.decode("utf-8")
 
 
 def get_sitemap(place: str) -> str:
@@ -22,8 +35,8 @@ def get_sitemap(place: str) -> str:
         if tree:
             return tree
 
-        with open(place) as file:
-            return file.read()
+        with open(place, "rb") as file:
+            return _read_sitemap(iter(lambda: file.read(CHUNK_SIZE), b""))
 
     except FileNotFoundError as e:
         raise SitemapNotFoundError(f"file not found: {place}") from e
@@ -44,19 +57,24 @@ def fetch_from_web(place: str) -> Union[None, str]:
             response = requests.get(
                 place.replace(f"{HTTP_SCHEME}://", f"{HTTPS_SCHEME}://"),
                 allow_redirects=False,
+                stream=True,
             )
             stderr("upgraded to HTTPS automatically.", NOTICE)
         except requests.exceptions.ConnectionError:
             is_unsecured = True
 
     if response is None:
-        response = requests.get(place, allow_redirects=False)
+        response = requests.get(place, allow_redirects=False, stream=True)
 
-    if response.headers["content-type"].split(";")[0] != "text/xml":
+    if response.headers.get("content-type", "").split(";")[0] != "text/xml":
         place = "%s://%s/sitemap.xml" % (parsed.scheme, parsed.netloc)
-        response = requests.get(place)
+        response.close()
+        response = requests.get(place, stream=True)
 
-    response.raise_for_status()
+    with response:
+        response.raise_for_status()
+        # iter_content decodes HTTP content encodings before we count bytes.
+        content = _read_sitemap(response.iter_content(chunk_size=CHUNK_SIZE))
 
     if is_unsecured:
         stderr(
@@ -64,7 +82,7 @@ def fetch_from_web(place: str) -> Union[None, str]:
             "visitors."
         )
 
-    return response.text
+    return content
 
 
 def validate_url(url: str, retries: int = 0) -> bool:

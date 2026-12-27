@@ -25,6 +25,7 @@ checksitemap path/to/local/file.xml
 
 It will then check all the URLs in your sitemap and show errors if:
 
+- the sitemap exceeds the [protocol limits](https://www.sitemaps.org/protocol.html#index) of 50,000 URLs or 52,428,800 bytes uncompressed
 - the XML is malformed
 - it references URLs that don't work correctly (i.e. they don't return 200-ish status codes)
 - it references URLs that won't be indexable
