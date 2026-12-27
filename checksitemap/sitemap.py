@@ -17,6 +17,9 @@ VALID_CHANGE_FREQS = [
     "never",
 ]
 
+# A sitemap file must contain no more than 50,000 URLs.
+MAX_URLS = 50000
+
 
 def check_sitemap(sitemap) -> (bool, int, int):
     sitemap_valid = True
@@ -44,6 +47,14 @@ def check_sitemap(sitemap) -> (bool, int, int):
             n_passed += 1
         elif sitemap_valid:
             sitemap_valid = False
+
+    if n_urls > MAX_URLS:
+        stderr(
+            "sitemap has %d URLs, but it must not have more than %d URLs."
+            % (n_urls, MAX_URLS),
+            ERROR,
+        )
+        sitemap_valid = False
 
     return sitemap_valid, n_urls, n_passed
 

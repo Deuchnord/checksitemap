@@ -10,6 +10,10 @@ class SitemapNotFoundError(SitemapError):
     pass
 
 
+class SitemapTooLargeError(SitemapError):
+    pass
+
+
 class InvalidSitemapError(SitemapError):
     pass
 

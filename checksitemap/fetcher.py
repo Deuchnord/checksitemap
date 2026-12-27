@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import os
 from typing import Union
 from urllib.parse import urlparse
 from bs4 import BeautifulSoup
@@ -9,10 +10,21 @@ import re
 import requests
 
 from .utils import stderr, NOTICE
-from .exception import SitemapNotFoundError, UrlError
+from .exception import SitemapNotFoundError, SitemapTooLargeError, UrlError
 
 HTTPS_SCHEME = "https"
 HTTP_SCHEME = "http"
+
+# A sitemap file must be no larger than 50MB (52,428,800 bytes).
+MAX_SITEMAP_SIZE = 50 * 1024 * 1024
+
+
+def check_sitemap_size(size: int):
+    if size > MAX_SITEMAP_SIZE:
+        raise SitemapTooLargeError(
+            "sitemap is %d bytes, but it must not be larger than %d bytes (50MB)."
+            % (size, MAX_SITEMAP_SIZE)
+        )
 
 
 def get_sitemap(place: str) -> str:
@@ -21,6 +33,8 @@ def get_sitemap(place: str) -> str:
 
         if tree:
             return tree
+
+        check_sitemap_size(os.path.getsize(place))
 
         with open(place) as file:
             return file.read()
@@ -57,6 +71,8 @@ def fetch_from_web(place: str) -> Union[None, str]:
         response = requests.get(place)
 
     response.raise_for_status()
+
+    check_sitemap_size(len(response.content))
 
     if is_unsecured:
         stderr(
