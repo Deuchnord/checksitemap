@@ -11,6 +11,7 @@ import requests
 
 from .utils import stderr, NOTICE
 from .exception import InvalidSitemapError, SitemapNotFoundError, UrlError
+from .robots import declared_sitemap, fetch_robots_txt
 
 HTTPS_SCHEME = "https"
 HTTP_SCHEME = "http"
@@ -73,7 +74,9 @@ def fetch_from_web(place: str) -> Union[None, str]:
         response = requests.get(place, allow_redirects=False)
 
     if response.headers["content-type"].split(";")[0] != "text/xml":
-        place = "%s://%s/sitemap.xml" % (parsed.scheme, parsed.netloc)
+        # Prefer the sitemap declared in robots.txt over guessing /sitemap.xml.
+        fallback = "%s://%s/sitemap.xml" % (parsed.scheme, parsed.netloc)
+        place = declared_sitemap(fetch_robots_txt(place), fallback)
         response = requests.get(place)
 
     response.raise_for_status()
