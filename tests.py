@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 
 from aurornis import run
+from requests import Response
+
+from checksitemap import validate_sitemap
+from checksitemap.sitemap import XML_NAMESPACE
 
 
 def run_cmd(xml: str):
@@ -76,3 +80,90 @@ def test_check_sitemap_on_non_existing_site():
         result.stderr
         == "Error: resource not found at https://thissitedoesnotexist.dns.\n"
     )
+
+
+def mock_sitemaps(monkeypatch, documents):
+    def get(url, **kwargs):
+        response = Response()
+        response.url = url
+        response.status_code = 200 if url in documents else 404
+        response.headers["content-type"] = "application/xml"
+        response._content = documents.get(url, "").encode()
+        return response
+
+    monkeypatch.setattr("checksitemap.fetcher.requests.get", get)
+    monkeypatch.setattr("checksitemap.sitemap.validate_url", lambda url: True)
+
+
+def test_sitemap_index_totals(monkeypatch, capsys):
+    index = "https://example.org/index.xml"
+    first = "https://example.org/one.xml"
+    second = "https://example.org/two.xml"
+    url = "<url><loc>https://example.org/page</loc></url>"
+    mock_sitemaps(
+        monkeypatch,
+        {
+            index: f'<sitemapindex xmlns="{XML_NAMESPACE}">'
+            f"<sitemap><loc>{first}</loc><lastmod>2021-10-08</lastmod></sitemap>"
+            f"<sitemap><loc>{second}</loc></sitemap></sitemapindex>",
+            first: f'<urlset xmlns="{XML_NAMESPACE}">{url}</urlset>',
+            second: f'<urlset xmlns="{XML_NAMESPACE}">{url}{url}</urlset>',
+        },
+    )
+
+    assert validate_sitemap(index)
+    assert capsys.readouterr().out == "3 of 3 URLs (100%) passed.\n"
+
+
+def test_sitemap_index_continues_after_errors(monkeypatch, capsys):
+    index = "https://example.org/index.xml"
+    mock_sitemaps(
+        monkeypatch,
+        {
+            index: f'<sitemapindex xmlns="{XML_NAMESPACE}">'
+            "<sitemap><loc>https://example.org/missing.xml</loc></sitemap>"
+            "<sitemap><loc>https://example.org/broken.xml</loc></sitemap>"
+            "<sitemap><loc>https://example.org/pages.xml</loc></sitemap></sitemapindex>",
+            "https://example.org/broken.xml": "<urlset>",
+            "https://example.org/pages.xml": f'<urlset xmlns="{XML_NAMESPACE}">'
+            "<url/><url><loc>https://example.org/</loc></url></urlset>",
+        },
+    )
+
+    assert not validate_sitemap(index)
+    output = capsys.readouterr()
+    assert "missing.xml" in output.err
+    assert "broken.xml" in output.err
+    assert "1 of 2 URLs (50%) passed." in output.out
+
+
+def test_sitemap_index_rejects_invalid_locations_and_nested_indexes(
+    monkeypatch, capsys
+):
+    index = "https://example.org/index.xml"
+    xml = f'<sitemapindex xmlns="{XML_NAMESPACE}">'
+    mock_sitemaps(
+        monkeypatch,
+        {
+            index: xml
+            + "<sitemap/><sitemap><loc>file:///local.xml</loc></sitemap>"
+            + "<sitemap><loc>https://other.example/map.xml</loc></sitemap>"
+            + f"<sitemap><loc>{index}</loc></sitemap></sitemapindex>",
+        },
+    )
+
+    assert not validate_sitemap(index)
+    output = capsys.readouterr()
+    assert output.err.count("invalid <loc>") == 3
+    assert "expected <urlset>" in output.err
+    assert "0 of 0 URLs (0%) passed." in output.out
+
+
+def test_empty_local_sitemap_index(tmp_path, capsys):
+    index = tmp_path / "index.xml"
+    index.write_text(f'<sitemapindex xmlns="{XML_NAMESPACE}"/>')
+
+    assert not validate_sitemap(str(index))
+    output = capsys.readouterr()
+    assert "empty sitemap index" in output.err
+    assert "0 of 0 URLs (0%) passed." in output.out
