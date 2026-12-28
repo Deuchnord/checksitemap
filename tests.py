@@ -1,10 +1,17 @@
 #!/usr/bin/env python3
 
+from xml.etree import ElementTree
+
+import pytest
 from aurornis import run
+
+from checksitemap.exception import InvalidSitemapError
+from checksitemap.fetcher import MAX_SITEMAP_BYTES, check_sitemap_size
+from checksitemap.sitemap import MAX_URLS, check_sitemap
 
 
 def run_cmd(xml: str):
-    return run(["checksitemap", xml])
+    return run(["checksitemap", xml], normalize_carriage_return=True)
 
 
 def test_check_valid_sitemap_from_local_file():
@@ -76,3 +83,38 @@ def test_check_sitemap_on_non_existing_site():
         result.stderr
         == "Error: resource not found at https://thissitedoesnotexist.dns.\n"
     )
+
+
+def test_xml_schema_validation_rejects_invalid_lastmod(tmp_path):
+    valid = """<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+   <url><loc>https://example.com/</loc><lastmod>2026-01-01</lastmod></url>
+</urlset>"""
+    invalid = valid.replace("2026-01-01", "not-a-date")
+
+    good_file = tmp_path / "good.xml"
+    good_file.write_text(valid)
+    assert run_cmd(str(good_file)).successful
+
+    bad_file = tmp_path / "bad.xml"
+    bad_file.write_text(invalid)
+    result = run_cmd(str(bad_file))
+    assert not result.successful
+    assert "Error:" in result.stderr
+
+
+def test_sitemap_size_limit():
+    check_sitemap_size(MAX_SITEMAP_BYTES, "example.xml")
+    with pytest.raises(InvalidSitemapError):
+        check_sitemap_size(MAX_SITEMAP_BYTES + 1, "example.xml")
+
+
+def test_sitemap_url_limit(monkeypatch):
+    monkeypatch.setattr("checksitemap.sitemap.validate_url", lambda url: True)
+    ns = "http://www.sitemaps.org/schemas/sitemap/0.9"
+    root = ElementTree.Element(f"{{{ns}}}urlset")
+    for _ in range(MAX_URLS + 1):
+        url = ElementTree.SubElement(root, f"{{{ns}}}url")
+        ElementTree.SubElement(url, f"{{{ns}}}loc").text = "https://example.com/"
+    valid, _, _ = check_sitemap(root)
+    assert not valid

@@ -6,6 +6,7 @@ from .fetcher import validate_url
 
 XML_NAMESPACE = "http://www.sitemaps.org/schemas/sitemap/0.9"
 XML_ETREE_NAMESPACE = "{%s}" % XML_NAMESPACE
+MAX_URLS = 50_000  # per https://www.sitemaps.org/protocol.html#index
 
 VALID_CHANGE_FREQS = [
     "always",
@@ -31,6 +32,13 @@ def check_sitemap(sitemap) -> (bool, int, int):
 
     for item in sitemap:
         n_urls += 1
+        if n_urls > MAX_URLS:
+            stderr(
+                f"too many URLs: sitemap contains more than {MAX_URLS} URLs "
+                "(maximum allowed by the sitemap protocol).",
+                ERROR,
+            )
+            return False, n_urls, n_passed
 
         if item.tag.replace(XML_ETREE_NAMESPACE, "") != "url":
             stderr(

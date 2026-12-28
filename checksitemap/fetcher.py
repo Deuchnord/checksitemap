@@ -4,15 +4,25 @@ from typing import Union
 from urllib.parse import urlparse
 from bs4 import BeautifulSoup
 
+import os
 import time
 import re
 import requests
 
 from .utils import stderr, NOTICE
-from .exception import SitemapNotFoundError, UrlError
+from .exception import InvalidSitemapError, SitemapNotFoundError, UrlError
 
 HTTPS_SCHEME = "https"
 HTTP_SCHEME = "http"
+MAX_SITEMAP_BYTES = 52_428_800  # 50 MB, per https://www.sitemaps.org/protocol.html#index
+
+
+def check_sitemap_size(size: int, place: str) -> None:
+    if size > MAX_SITEMAP_BYTES:
+        raise InvalidSitemapError(
+            f'sitemap "{place}" is too large: {size} bytes, maximum allowed is '
+            f"{MAX_SITEMAP_BYTES} bytes (50MB)."
+        )
 
 
 def get_sitemap(place: str) -> str:
@@ -22,6 +32,7 @@ def get_sitemap(place: str) -> str:
         if tree:
             return tree
 
+        check_sitemap_size(os.path.getsize(place), place)
         with open(place) as file:
             return file.read()
 
@@ -37,6 +48,15 @@ def fetch_from_web(place: str) -> Union[None, str]:
 
     parsed = urlparse(place)
     is_unsecured = False
+
+    # Check the declared size before downloading a potentially huge sitemap.
+    try:
+        head = requests.head(place, allow_redirects=True, timeout=10)
+        content_length = head.headers.get("Content-Length")
+        if content_length is not None:
+            check_sitemap_size(int(content_length), place)
+    except (requests.exceptions.RequestException, ValueError):
+        pass
 
     response = None
     if parsed.scheme == HTTP_SCHEME:
@@ -57,6 +77,7 @@ def fetch_from_web(place: str) -> Union[None, str]:
         response = requests.get(place)
 
     response.raise_for_status()
+    check_sitemap_size(len(response.content), place)
 
     if is_unsecured:
         stderr(
