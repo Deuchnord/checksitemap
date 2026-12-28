@@ -31,7 +31,7 @@ def get_sitemap(place: str) -> str:
         raise SitemapNotFoundError(f"resource not found at {place}.") from e
 
 
-def fetch_from_web(place: str) -> Union[None, str]:
+def fetch_from_web(place: str, *, discover: bool = True) -> Union[None, str]:
     if not re.match(r"^https?://", place):
         return None
 
@@ -52,7 +52,10 @@ def fetch_from_web(place: str) -> Union[None, str]:
     if response is None:
         response = requests.get(place, allow_redirects=False)
 
-    if response.headers["content-type"].split(";")[0] != "text/xml":
+    content_type = (
+        response.headers.get("content-type", "").split(";")[0].strip().lower()
+    )
+    if discover and content_type not in ("text/xml", "application/xml"):
         place = "%s://%s/sitemap.xml" % (parsed.scheme, parsed.netloc)
         response = requests.get(place)
 
