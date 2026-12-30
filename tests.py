@@ -1,6 +1,19 @@
 #!/usr/bin/env python3
 
+import sys
+from unittest.mock import patch
+
+import pytest
+import requests
 from aurornis import run
+
+from checksitemap.__main__ import main
+from checksitemap.exception import SitemapTooLargeError
+from checksitemap.fetcher import (
+    MAX_SITEMAP_SIZE_BYTES,
+    check_sitemap_size,
+    fetch_from_web,
+)
 
 
 def run_cmd(xml: str):
@@ -76,3 +89,86 @@ def test_check_sitemap_on_non_existing_site():
         result.stderr
         == "Error: resource not found at https://thissitedoesnotexist.dns.\n"
     )
+
+
+def make_response(content: bytes, content_length=None) -> requests.Response:
+    response = requests.Response()
+    response.status_code = 200
+    response.headers["content-type"] = "text/xml"
+    response._content = content
+    response._content_consumed = True
+    if content_length is not None:
+        response.headers["Content-Length"] = str(content_length)
+    return response
+
+
+def test_sitemap_size_limit_matches_protocol():
+    assert MAX_SITEMAP_SIZE_BYTES == 52_428_800
+
+
+def test_sitemap_size_at_limit_is_accepted():
+    check_sitemap_size(MAX_SITEMAP_SIZE_BYTES)
+
+
+def test_sitemap_size_above_limit_is_rejected():
+    with pytest.raises(SitemapTooLargeError) as exc_info:
+        check_sitemap_size(MAX_SITEMAP_SIZE_BYTES + 1)
+
+    assert exc_info.value.msg == (
+        f"sitemap is too large: {MAX_SITEMAP_SIZE_BYTES + 1} bytes, "
+        f"maximum allowed size is {MAX_SITEMAP_SIZE_BYTES} bytes."
+    )
+
+
+def test_check_oversized_sitemap_from_local_file(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("checksitemap.fetcher.MAX_SITEMAP_SIZE_BYTES", 10)
+    sitemap = tmp_path / "oversized_sitemap.xml"
+    sitemap.write_bytes(b"01234567890")
+    monkeypatch.setattr(sys, "argv", ["checksitemap", str(sitemap)])
+
+    with pytest.raises(SystemExit) as exc_info:
+        main()
+
+    assert exc_info.value.code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.strip() == (
+        "Error: sitemap is too large: 11 bytes, maximum allowed size is 10 bytes."
+    )
+
+
+def test_fetch_rejects_oversized_sitemap_from_content_length(monkeypatch):
+    monkeypatch.setattr("checksitemap.fetcher.MAX_SITEMAP_SIZE_BYTES", 10)
+    response = make_response(b"", content_length=11)
+
+    with patch("checksitemap.fetcher.requests.get", return_value=response) as get:
+        with pytest.raises(SitemapTooLargeError) as exc_info:
+            fetch_from_web("https://example.com/sitemap.xml")
+
+    assert exc_info.value.msg == (
+        "sitemap is too large: 11 bytes, maximum allowed size is 10 bytes."
+    )
+    get.assert_called_once_with(
+        "https://example.com/sitemap.xml", allow_redirects=False, stream=True
+    )
+
+
+def test_fetch_rejects_oversized_sitemap_without_content_length(monkeypatch):
+    monkeypatch.setattr("checksitemap.fetcher.MAX_SITEMAP_SIZE_BYTES", 10)
+    response = make_response(b"01234567890")
+
+    with patch("checksitemap.fetcher.requests.get", return_value=response):
+        with pytest.raises(SitemapTooLargeError) as exc_info:
+            fetch_from_web("https://example.com/sitemap.xml")
+
+    assert exc_info.value.msg == (
+        "sitemap is too large: 11 bytes, maximum allowed size is 10 bytes."
+    )
+
+
+def test_fetch_accepts_sitemap_within_size_limit(monkeypatch):
+    monkeypatch.setattr("checksitemap.fetcher.MAX_SITEMAP_SIZE_BYTES", 10)
+    response = make_response(b"<urlset/>")
+
+    with patch("checksitemap.fetcher.requests.get", return_value=response):
+        assert fetch_from_web("https://example.com/sitemap.xml") == "<urlset/>"

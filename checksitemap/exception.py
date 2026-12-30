@@ -14,6 +14,10 @@ class InvalidSitemapError(SitemapError):
     pass
 
 
+class SitemapTooLargeError(InvalidSitemapError):
+    pass
+
+
 class UrlError(IOError):
     def __init__(self, msg: str):
         self.msg = msg

@@ -4,15 +4,43 @@ from typing import Union
 from urllib.parse import urlparse
 from bs4 import BeautifulSoup
 
+import os
 import time
 import re
 import requests
 
 from .utils import stderr, NOTICE
-from .exception import SitemapNotFoundError, UrlError
+from .exception import SitemapNotFoundError, SitemapTooLargeError, UrlError
 
 HTTPS_SCHEME = "https"
 HTTP_SCHEME = "http"
+MAX_SITEMAP_SIZE_BYTES = 50 * 1024 * 1024
+
+
+def check_sitemap_size(size: int) -> None:
+    if size > MAX_SITEMAP_SIZE_BYTES:
+        raise SitemapTooLargeError(
+            f"sitemap is too large: {size} bytes, maximum allowed size is "
+            f"{MAX_SITEMAP_SIZE_BYTES} bytes."
+        )
+
+
+def check_response_size(response: requests.Response) -> None:
+    content_length = response.headers.get("Content-Length")
+    if content_length is not None:
+        try:
+            announced_size = int(content_length)
+        except ValueError:
+            pass
+        else:
+            if announced_size > MAX_SITEMAP_SIZE_BYTES:
+                response.close()
+                check_sitemap_size(announced_size)
+
+    size = len(response.content)
+    if size > MAX_SITEMAP_SIZE_BYTES:
+        response.close()
+        check_sitemap_size(size)
 
 
 def get_sitemap(place: str) -> str:
@@ -22,6 +50,7 @@ def get_sitemap(place: str) -> str:
         if tree:
             return tree
 
+        check_sitemap_size(os.path.getsize(place))
         with open(place) as file:
             return file.read()
 
@@ -44,19 +73,25 @@ def fetch_from_web(place: str) -> Union[None, str]:
             response = requests.get(
                 place.replace(f"{HTTP_SCHEME}://", f"{HTTPS_SCHEME}://"),
                 allow_redirects=False,
+                stream=True,
             )
             stderr("upgraded to HTTPS automatically.", NOTICE)
         except requests.exceptions.ConnectionError:
             is_unsecured = True
 
     if response is None:
-        response = requests.get(place, allow_redirects=False)
+        response = requests.get(place, allow_redirects=False, stream=True)
 
-    if response.headers["content-type"].split(";")[0] != "text/xml":
+    if response.headers.get("content-type", "").split(";")[0] != "text/xml":
+        response.close()
         place = "%s://%s/sitemap.xml" % (parsed.scheme, parsed.netloc)
-        response = requests.get(place)
+        response = requests.get(place, stream=True)
 
-    response.raise_for_status()
+    try:
+        response.raise_for_status()
+    except requests.HTTPError:
+        response.close()
+        raise
 
     if is_unsecured:
         stderr(
@@ -64,6 +99,7 @@ def fetch_from_web(place: str) -> Union[None, str]:
             "visitors."
         )
 
+    check_response_size(response)
     return response.text
 
 
